@@ -22,11 +22,9 @@ A clean, customizable **light novel reader for Android** inspired by Komikku and
 - **Bookmarks & History** — Bookmark favorite chapters and pick up right where you left off
 - **Background Updates** — Schedule automatic library update checks (every 6, 12, or 24 hours) with an optional Wi-Fi-only toggle
 
-### Sources & Extensions
-- **Built-In Sources** — Browse and search directly from **Free Web Novel**, **AllNovelFull**, **ReadNovelFull**, and **NovelBuddy**
+### Sources
+- **Built-In Sources** — Browse and search directly from **Free Web Novel**, **NovelBuddy**, **AllNovelFull**, and **ReadNovelFull**
 - **Global Search** — Search across your sources at once from a single screen
-- **Offline Showcase** — Includes sample multi-chapter novels so you can try the reader right away
-- **Extension Repositories** — Add remote `index.json` catalogs to install community plugins (see [`zerrio-plugins/`](zerrio-plugins/README.md) for fast native JSON plugins)
 
 ### Offline Reading & EPUBs
 - **Download Chapters** — Save chapters offline with options for Wi-Fi-only downloads and auto-deleting downloads after reading
@@ -55,21 +53,8 @@ Grab the latest APK from the [Releases](https://github.com/Albanaurics/Zerrio/re
 ## Getting Started
 
 1. **Download and install** the latest APK from [Releases](https://github.com/Albanaurics/Zerrio/releases).
-2. Open the **Browse** tab to explore built-in sources, run a **Global Search**, or add an extension repository.
+2. Open the **Browse** tab to explore the built-in sources or run a **Global Search**.
 3. Have local books? Import `.epub` files straight into your **Library**.
 4. Tap a novel to add it to your library, assign categories, download chapters, or start reading.
 5. While reading, tap the screen to open reader settings and customize themes, fonts, spacing, or **Text-to-Speech**.
 6. Back up your library anytime from **More** so your progress stays safe.
-
----
-
-## Adding Extension Repositories
-
-1. Go to **Browse** → **Extensions** → **`+`**.
-2. Paste the raw URL to an `index.json` catalog, for example:
-   ```text
-   https://raw.githubusercontent.com/<username>/zerrio-plugins/main/index.json
-   ```
-3. Browse and install plugins from the catalog.
-
-For details on creating or hosting your own native Zerrio plugin repository, check out [`zerrio-plugins/README.md`](zerrio-plugins/README.md).
