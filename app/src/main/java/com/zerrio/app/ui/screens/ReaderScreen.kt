@@ -1,10 +1,17 @@
 package com.zerrio.app.ui.screens
 
 import android.app.Activity
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.content.Context
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.view.WindowManager
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -37,6 +44,7 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -83,6 +91,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.zerrio.app.data.ZerrioRepository
 import com.zerrio.app.data.model.ChapterEntity
+import com.zerrio.app.data.preferences.AppSettings
 import com.zerrio.app.data.preferences.PreferencesRepository
 import com.zerrio.app.data.preferences.ReaderFont
 import com.zerrio.app.data.preferences.ReaderSettings
@@ -105,6 +114,7 @@ fun ReaderScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val settings by preferences.readerSettings.collectAsState(initial = ReaderSettings())
+    val appSettings by preferences.appSettings.collectAsState(initial = AppSettings())
     val scrollState = rememberScrollState()
 
     var chapters by remember { mutableStateOf<List<ChapterEntity>>(emptyList()) }
@@ -112,17 +122,68 @@ fun ReaderScreen(
     var chapterText by remember { mutableStateOf<String?>(null) }
     var isLoading by remember { mutableStateOf(true) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+    var pendingRestoreOffset by remember { mutableIntStateOf(0) }
     var showBars by remember { mutableStateOf(true) }
     var showSettingsSheet by remember { mutableStateOf(false) }
 
-    // Text-to-Speech
+    // Text-to-Speech (Audiobook mode: auto-advance + sleep timer + notification)
     var tts by remember { mutableStateOf<TextToSpeech?>(null) }
     var ttsReady by remember { mutableStateOf(false) }
     var isSpeaking by remember { mutableStateOf(false) }
+    var autoContinueTts by remember { mutableStateOf(false) }
+    var sleepTimerMinutes by remember { mutableIntStateOf(0) } // 0 = off
+    var sleepRemainingSec by remember { mutableIntStateOf(0) }
     var activeParagraphIndex by remember { mutableIntStateOf(-1) }
     val paragraphOffsets = remember(currentChapterId) { mutableStateMapOf<Int, Int>() }
     val paragraphs = remember(chapterText) {
         chapterText.orEmpty().split("\n\n").map { it.trim() }.filter { it.isNotBlank() }
+    }
+
+    fun clearTtsNotification() {
+        runCatching { NotificationManagerCompat.from(context).cancel(3001) }
+    }
+
+    fun showTtsNotification(title: String) {
+        runCatching {
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+                val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                nm.createNotificationChannel(
+                    NotificationChannel("zerrio_tts", "Read Aloud (TTS)", NotificationManager.IMPORTANCE_LOW).apply {
+                        setShowBadge(false)
+                    }
+                )
+            }
+            val n = NotificationCompat.Builder(context, "zerrio_tts")
+                .setSmallIcon(com.zerrio.app.R.drawable.ic_launcher_foreground)
+                .setContentTitle("Zerrio Audiobook")
+                .setContentText("Reading: $title")
+                .setOngoing(true)
+                .setSilent(true)
+                .build()
+            NotificationManagerCompat.from(context).notify(3001, n)
+        }
+    }
+
+    // Sleep timer countdown
+    LaunchedEffect(sleepTimerMinutes, isSpeaking) {
+        if (sleepTimerMinutes <= 0 || !isSpeaking) {
+            sleepRemainingSec = if (sleepTimerMinutes > 0) sleepTimerMinutes * 60 else 0
+            return@LaunchedEffect
+        }
+        sleepRemainingSec = sleepTimerMinutes * 60
+        while (sleepRemainingSec > 0 && isSpeaking) {
+            delay(1000)
+            sleepRemainingSec--
+        }
+        if (sleepRemainingSec <= 0 && isSpeaking) {
+            tts?.stop()
+            isSpeaking = false
+            autoContinueTts = false
+            activeParagraphIndex = -1
+            sleepTimerMinutes = 0
+            clearTtsNotification()
+            Toast.makeText(context, "Sleep timer finished — paused playback.", Toast.LENGTH_SHORT).show()
+        }
     }
 
     // Smoothly auto-scroll to keep the currently spoken paragraph comfortably in view
@@ -154,6 +215,7 @@ fun ReaderScreen(
         onDispose {
             engine.stop()
             engine.shutdown()
+            clearTtsNotification()
         }
     }
 
@@ -180,30 +242,106 @@ fun ReaderScreen(
     val prevChapter = if (currentIndex > 0) chapters.getOrNull(currentIndex - 1) else null
     val nextChapter = if (currentIndex in 0 until chapters.lastIndex) chapters.getOrNull(currentIndex + 1) else null
 
-    // Load active chapter content
+    // Load active chapter content and restore last saved scroll position
     LaunchedEffect(currentChapterId) {
         tts?.stop()
         isSpeaking = false
         activeParagraphIndex = -1
         isLoading = true
         errorMessage = null
+        val savedOffset = repository.getChapterById(currentChapterId)?.lastScrollOffset ?: 0
         val res = repository.loadChapterContent(currentChapterId)
         res.onSuccess { text ->
             chapterText = text
-            repository.saveReadingProgress(novelId, currentChapterId, 0)
-            scrollState.scrollTo(0)
+            pendingRestoreOffset = savedOffset
+            repository.saveReadingProgress(novelId, currentChapterId, savedOffset)
         }.onFailure { err ->
             errorMessage = err.message ?: "Failed to load chapter"
         }
         isLoading = false
     }
 
-    // Mark read & save progress as user scrolls
+    fun startTtsForCurrentChapter() {
+        val engine = tts ?: return
+        if (!ttsReady || paragraphs.isEmpty()) return
+        engine.setSpeechRate(settings.ttsRate)
+        val prefix = "ch_${currentChapterId}_p_"
+        val lastUtteranceId = "$prefix${paragraphs.lastIndex}"
+        engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+            override fun onStart(utteranceId: String?) {
+                val idx = utteranceId?.removePrefix(prefix)?.toIntOrNull()
+                if (idx != null) activeParagraphIndex = idx
+            }
+            override fun onDone(utteranceId: String?) {
+                if (utteranceId == lastUtteranceId) {
+                    val next = nextChapter
+                    if (next != null) {
+                        autoContinueTts = true
+                        scope.launch {
+                            repository.setChapterRead(currentChapterId, true)
+                            if (appSettings.removeDownloadAfterRead) {
+                                repository.deleteChapterDownload(currentChapterId)
+                            }
+                            currentChapterId = next.id
+                        }
+                    } else {
+                        isSpeaking = false
+                        autoContinueTts = false
+                        activeParagraphIndex = -1
+                        clearTtsNotification()
+                    }
+                }
+            }
+            @Deprecated("Deprecated in Java")
+            override fun onError(utteranceId: String?) {
+                isSpeaking = false
+                activeParagraphIndex = -1
+                clearTtsNotification()
+            }
+        })
+        var startedAny = false
+        paragraphs.forEachIndexed { idx, para ->
+            val chunk = if (para.length > 3500) para.take(3500) else para
+            val mode = if (idx == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
+            val res = engine.speak(chunk, mode, null, "$prefix$idx")
+            if (res == TextToSpeech.SUCCESS) startedAny = true
+        }
+        if (startedAny) {
+            isSpeaking = true
+            activeParagraphIndex = 0
+            showTtsNotification(currentChapter?.title ?: "Chapter")
+        }
+    }
+
+    // Auto-resume TTS when advancing to next chapter
+    LaunchedEffect(isLoading, chapterText, currentChapterId) {
+        if (!isLoading && autoContinueTts && !chapterText.isNullOrBlank() && ttsReady) {
+            autoContinueTts = false
+            delay(150)
+            startTtsForCurrentChapter()
+        }
+    }
+
+    // Restore scroll position AFTER the chapter text is composed and measured
+    LaunchedEffect(isLoading, currentChapterId) {
+        if (!isLoading && chapterText != null && pendingRestoreOffset > 0) {
+            delay(60)
+            scrollState.scrollTo(pendingRestoreOffset.coerceIn(0, scrollState.maxValue))
+            pendingRestoreOffset = 0
+        } else if (!isLoading && chapterText != null && pendingRestoreOffset == 0) {
+            scrollState.scrollTo(0)
+        }
+    }
+
+    // Mark read, auto-delete download if enabled, & save progress as user scrolls
     LaunchedEffect(scrollState.value, scrollState.maxValue, currentChapterId) {
         if (!isLoading && chapterText != null && scrollState.maxValue > 0) {
             val progress = scrollState.value.toFloat() / scrollState.maxValue.toFloat()
             if (progress >= 0.92f) {
                 repository.setChapterRead(currentChapterId, true)
+                if (appSettings.removeDownloadAfterRead) {
+                    repository.deleteChapterDownload(currentChapterId)
+                }
             }
             delay(600)
             repository.saveReadingProgress(novelId, currentChapterId, scrollState.value)
@@ -227,8 +365,40 @@ fun ReaderScreen(
         else -> settings.theme.surfaceColor
     }
 
-    val fontFamily = settings.font.toFontFamily()
+    val fontFamily = settings.resolveFontFamily()
     val textAlign = settings.textAlign.toComposeAlign()
+
+    val fontImportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                runCatching {
+                    val fontsDir = java.io.File(context.filesDir, "custom_fonts").apply { mkdirs() }
+                    val fileName = "custom_${System.currentTimeMillis()}.ttf"
+                    val outFile = java.io.File(fontsDir, fileName)
+                    context.contentResolver.openInputStream(uri)?.use { input ->
+                        outFile.outputStream().use { output -> input.copyTo(output) }
+                    } ?: error("Could not read font file")
+                    // Validate it loads as a Typeface
+                    android.graphics.Typeface.createFromFile(outFile)
+                    val displayName = uri.lastPathSegment?.substringAfterLast('/')?.substringBeforeLast('.') ?: "Custom"
+                    preferences.updateReaderSettings {
+                        it.copy(
+                            useCustomFont = true,
+                            customFontPath = outFile.absolutePath,
+                            customFontName = displayName.take(18)
+                        )
+                    }
+                    displayName
+                }.onSuccess { name ->
+                    Toast.makeText(context, "Imported font: $name", Toast.LENGTH_SHORT).show()
+                }.onFailure { err ->
+                    Toast.makeText(context, "Invalid font file: ${err.message}", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
 
     val scrollProgress = if (scrollState.maxValue > 0) {
         (scrollState.value.toFloat() / scrollState.maxValue.toFloat()).coerceIn(0f, 1f)
@@ -374,6 +544,31 @@ fun ReaderScreen(
                         progress = { scrollProgress },
                         modifier = Modifier.fillMaxWidth()
                     )
+                    if (isSpeaking && paragraphs.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 4.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Audiobook • Paragraph ${(activeParagraphIndex + 1).coerceAtLeast(1)}/${paragraphs.size}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            if (sleepRemainingSec > 0) {
+                                val mins = sleepRemainingSec / 60
+                                val secs = sleepRemainingSec % 60
+                                Text(
+                                    text = "Sleep %d:%02d".format(mins, secs),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = fgColor.copy(alpha = 0.8f)
+                                )
+                            }
+                        }
+                    }
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -407,44 +602,12 @@ fun ReaderScreen(
                             if (isSpeaking) {
                                 engine.stop()
                                 isSpeaking = false
+                                autoContinueTts = false
                                 activeParagraphIndex = -1
+                                clearTtsNotification()
                             } else {
-                                engine.setSpeechRate(settings.ttsRate)
-                                val prefix = "ch_${currentChapterId}_p_"
-                                val lastUtteranceId = "$prefix${paragraphs.lastIndex}"
-                                engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                                    override fun onStart(utteranceId: String?) {
-                                        val idx = utteranceId?.removePrefix(prefix)?.toIntOrNull()
-                                        if (idx != null) {
-                                            activeParagraphIndex = idx
-                                        }
-                                    }
-                                    override fun onDone(utteranceId: String?) {
-                                        if (utteranceId == lastUtteranceId) {
-                                            isSpeaking = false
-                                            activeParagraphIndex = -1
-                                        }
-                                    }
-                                    @Deprecated("Deprecated in Java")
-                                    override fun onError(utteranceId: String?) {
-                                        isSpeaking = false
-                                        activeParagraphIndex = -1
-                                    }
-                                })
-                                var startedAny = false
-                                paragraphs.forEachIndexed { idx, para ->
-                                    val chunk = if (para.length > 3500) para.take(3500) else para
-                                    val mode = if (idx == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
-                                    val res = engine.speak(chunk, mode, null, "$prefix$idx")
-                                    if (res == TextToSpeech.SUCCESS) startedAny = true
-                                }
-                                if (startedAny) {
-                                    isSpeaking = true
-                                    activeParagraphIndex = 0
-                                    Toast.makeText(context, "Reading aloud...", Toast.LENGTH_SHORT).show()
-                                } else {
-                                    Toast.makeText(context, "Could not start TTS playback.", Toast.LENGTH_SHORT).show()
-                                }
+                                startTtsForCurrentChapter()
+                                Toast.makeText(context, "Audiobook mode started", Toast.LENGTH_SHORT).show()
                             }
                         }) {
                             Icon(
@@ -498,6 +661,108 @@ fun ReaderScreen(
             ) {
                 Text("Reader Settings", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
 
+                // Estimated reading time remaining (~220 words/min)
+                val wordCount = remember(chapterText) {
+                    chapterText.orEmpty().split(Regex("\\s+")).count { it.isNotBlank() }
+                }
+                if (wordCount > 0) {
+                    val totalMins = (wordCount / 220f).coerceAtLeast(1f)
+                    val leftMins = (totalMins * (1f - scrollProgress)).toInt().coerceAtLeast(1)
+                    Text(
+                        text = "$wordCount words • ~$leftMins min left in chapter",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = fgColor.copy(alpha = 0.7f)
+                    )
+                }
+
+                Text("Quick presets", style = MaterialTheme.typography.labelLarge)
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    item {
+                        FilterChip(
+                            selected = false,
+                            onClick = {
+                                scope.launch {
+                                    preferences.updateReaderSettings {
+                                        it.copy(
+                                            theme = ReaderTheme.AMOLED,
+                                            useCustomTheme = false,
+                                            font = ReaderFont.LITERATA,
+                                            useCustomFont = false,
+                                            fontSizeSp = 18f,
+                                            lineHeightMultiplier = 1.65f,
+                                            textAlign = ReaderTextAlign.JUSTIFY
+                                        )
+                                    }
+                                }
+                            },
+                            label = { Text("Night Owl") }
+                        )
+                    }
+                    item {
+                        FilterChip(
+                            selected = false,
+                            onClick = {
+                                scope.launch {
+                                    preferences.updateReaderSettings {
+                                        it.copy(
+                                            theme = ReaderTheme.PAPER,
+                                            useCustomTheme = false,
+                                            font = ReaderFont.LORA,
+                                            useCustomFont = false,
+                                            fontSizeSp = 19f,
+                                            lineHeightMultiplier = 1.6f,
+                                            textAlign = ReaderTextAlign.LEFT
+                                        )
+                                    }
+                                }
+                            },
+                            label = { Text("Paper") }
+                        )
+                    }
+                    item {
+                        FilterChip(
+                            selected = false,
+                            onClick = {
+                                scope.launch {
+                                    preferences.updateReaderSettings {
+                                        it.copy(
+                                            theme = ReaderTheme.LIGHT,
+                                            useCustomTheme = false,
+                                            font = ReaderFont.CRIMSON,
+                                            useCustomFont = false,
+                                            fontSizeSp = 19f,
+                                            lineHeightMultiplier = 1.5f,
+                                            textAlign = ReaderTextAlign.JUSTIFY
+                                        )
+                                    }
+                                }
+                            },
+                            label = { Text("E-Ink Crisp") }
+                        )
+                    }
+                    item {
+                        FilterChip(
+                            selected = false,
+                            onClick = {
+                                scope.launch {
+                                    preferences.updateReaderSettings {
+                                        it.copy(
+                                            theme = ReaderTheme.APP,
+                                            useCustomTheme = false,
+                                            font = ReaderFont.JETBRAINS,
+                                            useCustomFont = false,
+                                            fontSizeSp = 16f,
+                                            lineHeightMultiplier = 1.6f,
+                                            textAlign = ReaderTextAlign.LEFT
+                                        )
+                                    }
+                                }
+                            },
+                            label = { Text("Focus Mono") }
+                        )
+                    }
+                }
+
                 Text("Theme", style = MaterialTheme.typography.labelLarge)
                 ReaderThemeSwatchRow(
                     selected = settings.theme,
@@ -526,10 +791,28 @@ fun ReaderScreen(
 
                 Text("Font", style = MaterialTheme.typography.labelLarge)
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    item {
+                        FilterChip(
+                            selected = settings.useCustomFont,
+                            onClick = { fontImportLauncher.launch(arrayOf("*/*")) },
+                            label = {
+                                Text(
+                                    if (settings.customFontName.isNotBlank()) "+ ${settings.customFontName}"
+                                    else "+ Import .ttf"
+                                )
+                            }
+                        )
+                    }
                     items(ReaderFont.entries) { font ->
                         FilterChip(
-                            selected = settings.font == font,
-                            onClick = { scope.launch { preferences.updateReaderSettings { it.copy(font = font) } } },
+                            selected = !settings.useCustomFont && settings.font == font,
+                            onClick = {
+                                scope.launch {
+                                    preferences.updateReaderSettings {
+                                        it.copy(font = font, useCustomFont = false)
+                                    }
+                                }
+                            },
                             label = { Text(font.label, fontFamily = font.toFontFamily()) }
                         )
                     }
@@ -583,6 +866,27 @@ fun ReaderScreen(
                     },
                     valueRange = 0.6f..2.0f
                 )
+
+                Text("Audiobook sleep timer", style = MaterialTheme.typography.labelLarge)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(0 to "Off", 15 to "15m", 30 to "30m", 60 to "60m").forEach { (mins, label) ->
+                        FilterChip(
+                            selected = sleepTimerMinutes == mins,
+                            onClick = {
+                                sleepTimerMinutes = mins
+                                Toast.makeText(
+                                    context,
+                                    if (mins == 0) "Sleep timer off" else "Sleep timer set for $label",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            },
+                            label = { Text(label) },
+                            leadingIcon = if (mins > 0 && sleepTimerMinutes == mins) {
+                                { Icon(Icons.Default.Timer, contentDescription = null) }
+                            } else null
+                        )
+                    }
+                }
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),

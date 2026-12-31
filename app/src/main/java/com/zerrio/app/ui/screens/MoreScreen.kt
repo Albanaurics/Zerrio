@@ -48,6 +48,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.runtime.Composable
@@ -64,13 +65,19 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.zerrio.app.data.ZerrioRepository
+import com.zerrio.app.data.preferences.AnimationPreset
 import com.zerrio.app.data.preferences.AppColorTheme
 import com.zerrio.app.data.preferences.AppSettings
+import com.zerrio.app.data.preferences.AppVisualStyle
+import com.zerrio.app.data.preferences.LibraryDisplayMode
+import com.zerrio.app.data.preferences.NavTransitionStyle
 import com.zerrio.app.data.preferences.PreferencesRepository
 import com.zerrio.app.data.preferences.ReaderFont
 import com.zerrio.app.data.preferences.ReaderSettings
 import com.zerrio.app.data.preferences.ReaderTheme
 import com.zerrio.app.data.preferences.ThemeMode
+import com.zerrio.app.ui.theme.CastleHeaderDivider
+import com.zerrio.app.ui.theme.ZerrioStyleBackdrop
 import com.zerrio.app.ui.theme.zerrioColorSchemeFor
 import com.zerrio.app.worker.LibraryUpdateWorker
 import kotlinx.coroutines.launch
@@ -130,17 +137,23 @@ fun MoreScreen(
         }
     }
 
-    Scaffold(
-        topBar = {
-            TopAppBar(title = { Text("More", fontWeight = FontWeight.Bold) })
-        }
-    ) { padding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
-                .verticalScroll(rememberScrollState())
-        ) {
+    ZerrioStyleBackdrop { hasBackdrop ->
+        Scaffold(
+            containerColor = if (hasBackdrop) Color.Transparent else MaterialTheme.colorScheme.background,
+            topBar = {
+                TopAppBar(
+                    colors = if (hasBackdrop) TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent) else TopAppBarDefaults.topAppBarColors(),
+                    title = { Text("More", fontWeight = FontWeight.Bold) }
+                )
+            }
+        ) { padding ->
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(padding)
+                    .verticalScroll(rememberScrollState())
+            ) {
+                CastleHeaderDivider()
             MoreMenuRow(
                 icon = Icons.Default.Download,
                 title = "Downloads",
@@ -183,6 +196,7 @@ fun MoreScreen(
                 subtitle = "v0.1.0 • Komikku-inspired light novel reader",
                 onClick = {}
             )
+        }
         }
     }
 }
@@ -243,6 +257,50 @@ fun SettingsScreen(
                 .verticalScroll(rememberScrollState())
         ) {
             SectionHeader("Appearance")
+            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+                Text("Visual style", style = MaterialTheme.typography.bodyLarge)
+                Text(
+                    "Transform covers, shapes, typography, and atmosphere across the app",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.height(6.dp))
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(AppVisualStyle.entries) { style ->
+                        FilterChip(
+                            selected = appSettings.visualStyle == style,
+                            onClick = { scope.launch { preferences.updateAppSettings { it.copy(visualStyle = style) } } },
+                            label = { Text(style.label) }
+                        )
+                    }
+                }
+            }
+            if (appSettings.visualStyle == AppVisualStyle.PIXEL_ART) {
+                SwitchRow(
+                    title = "Gothic pixel frame",
+                    subtitle = "Add antique-gold Castlevania corner brackets around covers",
+                    checked = appSettings.pixelBorderEnabled,
+                    onCheckedChange = { c -> scope.launch { preferences.updateAppSettings { it.copy(pixelBorderEnabled = c) } } }
+                )
+            } else if (appSettings.visualStyle == AppVisualStyle.GHIBLI) {
+                Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+                    Text(
+                        "Painterly warmth: ${(appSettings.ghibliWarmth * 100).toInt()}%",
+                        style = MaterialTheme.typography.bodyLarge
+                    )
+                    Slider(
+                        value = appSettings.ghibliWarmth,
+                        onValueChange = { v -> scope.launch { preferences.updateAppSettings { it.copy(ghibliWarmth = v) } } },
+                        valueRange = 0f..1f
+                    )
+                }
+                SwitchRow(
+                    title = "Floating sunlit motes",
+                    subtitle = "Soft drifting pollen & ambient glow behind the library",
+                    checked = appSettings.ghibliMotesEnabled,
+                    onCheckedChange = { c -> scope.launch { preferences.updateAppSettings { it.copy(ghibliMotesEnabled = c) } } }
+                )
+            }
             val isDark = when (appSettings.themeMode) {
                 ThemeMode.SYSTEM -> isSystemInDarkTheme()
                 ThemeMode.LIGHT -> false
@@ -305,6 +363,27 @@ fun SettingsScreen(
                 onCheckedChange = { c -> scope.launch { preferences.updateAppSettings { it.copy(showUnreadBadge = c) } } }
             )
             Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                Text("Library layout", style = MaterialTheme.typography.bodyLarge)
+                Spacer(Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    LibraryDisplayMode.entries.forEach { mode ->
+                        FilterChip(
+                            selected = appSettings.libraryDisplayMode == mode,
+                            onClick = { scope.launch { preferences.updateAppSettings { it.copy(libraryDisplayMode = mode) } } },
+                            label = { Text(mode.label) }
+                        )
+                    }
+                }
+            }
+            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+                Text("Cover corner radius: ${appSettings.coverCornerRadiusDp} dp", style = MaterialTheme.typography.bodyLarge)
+                Slider(
+                    value = appSettings.coverCornerRadiusDp.toFloat(),
+                    onValueChange = { v -> scope.launch { preferences.updateAppSettings { it.copy(coverCornerRadiusDp = v.toInt()) } } },
+                    valueRange = 0f..20f
+                )
+            }
+            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
                 Text("Library grid columns", style = MaterialTheme.typography.bodyLarge)
                 Spacer(Modifier.height(6.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -317,6 +396,47 @@ fun SettingsScreen(
                     }
                 }
             }
+
+            HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+            SectionHeader("Animations")
+            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+                Text("Animation speed", style = MaterialTheme.typography.bodyLarge)
+                Spacer(Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    AnimationPreset.entries.forEach { preset ->
+                        FilterChip(
+                            selected = appSettings.animationPreset == preset,
+                            onClick = { scope.launch { preferences.updateAppSettings { it.copy(animationPreset = preset) } } },
+                            label = { Text(preset.label) }
+                        )
+                    }
+                }
+            }
+            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+                Text("Screen transition style", style = MaterialTheme.typography.bodyLarge)
+                Spacer(Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    NavTransitionStyle.entries.forEach { style ->
+                        FilterChip(
+                            selected = appSettings.navTransitionStyle == style,
+                            onClick = { scope.launch { preferences.updateAppSettings { it.copy(navTransitionStyle = style) } } },
+                            label = { Text(style.label) }
+                        )
+                    }
+                }
+            }
+            SwitchRow(
+                title = "Animate library items",
+                subtitle = "Smoothly reorder and crossfade novels when filtering or sorting",
+                checked = appSettings.animateLibraryItems,
+                onCheckedChange = { c -> scope.launch { preferences.updateAppSettings { it.copy(animateLibraryItems = c) } } }
+            )
+            SwitchRow(
+                title = "Cover fade-in",
+                subtitle = "Crossfade cover images when they finish loading",
+                checked = appSettings.animateCoverCrossfade,
+                onCheckedChange = { c -> scope.launch { preferences.updateAppSettings { it.copy(animateCoverCrossfade = c) } } }
+            )
 
             HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
             SectionHeader("Library")

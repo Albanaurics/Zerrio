@@ -340,6 +340,8 @@ class ZerrioRepository(
         novelDao.updateLastRead(novelId, now)
     }
 
+    suspend fun getChapterById(chapterId: Long): ChapterEntity? = chapterDao.getChapterById(chapterId)
+
     suspend fun getChaptersForNovel(novelId: Long): List<ChapterEntity> = chapterDao.getChaptersForNovel(novelId)
 
     suspend fun importEpub(context: Context, uri: Uri): Result<Long> {

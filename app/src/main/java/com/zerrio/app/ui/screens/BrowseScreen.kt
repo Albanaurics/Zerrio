@@ -28,11 +28,13 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -40,6 +42,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.zerrio.app.R
 import com.zerrio.app.data.ZerrioRepository
+import com.zerrio.app.ui.theme.CastleHeaderDivider
+import com.zerrio.app.ui.theme.ZerrioStyleBackdrop
 
 /**
  * Clean, instant Browse screen showcasing Zerrio's 4 built-in native sources:
@@ -54,24 +58,31 @@ fun BrowseScreen(
 ) {
     val sources = remember { repository.sourceRegistry.all() }
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text("Browse", fontWeight = FontWeight.Bold) },
-                actions = {
-                    IconButton(onClick = onGlobalSearch) {
-                        Icon(Icons.Default.Search, contentDescription = "Global search")
+    ZerrioStyleBackdrop { hasBackdrop ->
+        Scaffold(
+            containerColor = if (hasBackdrop) Color.Transparent else MaterialTheme.colorScheme.background,
+            topBar = {
+                TopAppBar(
+                    colors = if (hasBackdrop) TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent) else TopAppBarDefaults.topAppBarColors(),
+                    title = { Text("Browse", fontWeight = FontWeight.Bold) },
+                    actions = {
+                        IconButton(onClick = onGlobalSearch) {
+                            Icon(Icons.Default.Search, contentDescription = "Global search")
+                        }
                     }
-                }
-            )
-        }
-    ) { padding ->
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding),
-            contentPadding = PaddingValues(vertical = 8.dp)
-        ) {
+                )
+            }
+        ) { padding ->
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(padding)
+            ) {
+                CastleHeaderDivider()
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(vertical = 8.dp)
+                ) {
             item {
                 Text(
                     text = "ENGLISH",
@@ -144,6 +155,8 @@ fun BrowseScreen(
                     }
                 }
                 HorizontalDivider(modifier = Modifier.padding(start = 72.dp, end = 16.dp))
+            }
+        }
             }
         }
     }

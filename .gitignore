@@ -14,5 +14,6 @@ local.properties
 # Keystores & OS files
 *.jks
 *.keystore
+keystore.properties
 .DS_Store
 Thumbs.db

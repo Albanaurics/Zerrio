@@ -7,12 +7,18 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -32,6 +38,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -51,6 +58,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.RemoveDone
 import androidx.compose.material.icons.filled.SelectAll
+import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -70,6 +78,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -80,16 +89,24 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
 import com.zerrio.app.data.ZerrioRepository
 import com.zerrio.app.data.epub.EpubExporter
+import com.zerrio.app.data.preferences.AppSettings
+import com.zerrio.app.source.RemoteNovel
+import com.zerrio.app.ui.components.LazyListFastScrollBar
 import com.zerrio.app.ui.components.NovelCover
+import com.zerrio.app.util.NetworkUtils
 import com.zerrio.app.worker.DownloadNotifier
 import kotlinx.coroutines.launch
 import kotlin.math.max
@@ -100,8 +117,10 @@ import kotlin.math.min
 fun NovelDetailScreen(
     novelId: Long,
     repository: ZerrioRepository,
+    appSettings: AppSettings,
     onBack: () -> Unit,
-    onOpenReader: (novelId: Long, chapterId: Long) -> Unit
+    onOpenReader: (novelId: Long, chapterId: Long) -> Unit,
+    onSwitchNovel: (Long) -> Unit = {}
 ) {
     val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
@@ -118,6 +137,32 @@ fun NovelDetailScreen(
     var showCustomDownloadDialog by remember { mutableStateOf(false) }
     var customDownloadCountText by remember { mutableStateOf("20") }
     var reverseOrder by remember { mutableStateOf(false) }
+    var downloadingIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
+
+    // One-Tap Source Switch / Mirror state
+    var showMirrorDialog by remember { mutableStateOf(false) }
+    var mirrorLoading by remember { mutableStateOf(false) }
+    var mirrorResults by remember { mutableStateOf<List<Pair<String, RemoteNovel>>>(emptyList()) }
+
+    fun searchMirrors() {
+        val current = novel ?: return
+        showMirrorDialog = true
+        mirrorLoading = true
+        mirrorResults = emptyList()
+        scope.launch {
+            val others = repository.sourceRegistry.all().filter { it.id != current.sourceId }
+            val found = mutableListOf<Pair<String, RemoteNovel>>()
+            for (src in others) {
+                val hits = runCatching { src.fetchSearch(current.title, 1) }.getOrDefault(emptyList())
+                val best = hits.firstOrNull {
+                    it.title.equals(current.title, ignoreCase = true)
+                } ?: hits.firstOrNull()
+                if (best != null) found.add(src.name to best)
+            }
+            mirrorResults = found
+            mirrorLoading = false
+        }
+    }
 
     val exportEpubLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/epub+zip")
@@ -151,11 +196,24 @@ fun NovelDetailScreen(
         }
     }
 
+    fun canDownloadNow(): Boolean {
+        if (appSettings.downloadOnWifiOnly && !NetworkUtils.isOnUnmeteredWifi(context)) {
+            Toast.makeText(
+                context,
+                "Wi-Fi only downloads enabled. Connect to Wi-Fi or turn it off in Settings.",
+                Toast.LENGTH_LONG
+            ).show()
+            return false
+        }
+        return true
+    }
+
     fun startBatchDownload(targets: List<com.zerrio.app.data.model.ChapterEntity>) {
         if (targets.isEmpty()) {
             Toast.makeText(context, "All chapters already downloaded", Toast.LENGTH_SHORT).show()
             return
         }
+        if (!canDownloadNow()) return
         ensureNotificationPermission()
         val novelTitle = novel?.title ?: "Novel"
         scope.launch {
@@ -169,7 +227,9 @@ fun NovelDetailScreen(
                     completed = idx,
                     total = targets.size
                 )
+                downloadingIds = downloadingIds + ch.id
                 if (repository.downloadChapter(ch.id).isSuccess) ok++
+                downloadingIds = downloadingIds - ch.id
             }
             DownloadNotifier.showComplete(
                 context = context,
@@ -224,7 +284,44 @@ fun NovelDetailScreen(
         lastAnchorIndex = null
     }
 
+    val screenBg = MaterialTheme.colorScheme.background
+    val currentNovelBackdropUrl = novel?.coverUrl
+
+    Box(modifier = Modifier.fillMaxSize().background(screenBg)) {
+        // Full-bleed blurred cover backdrop extending behind status bar & TopAppBar
+        if (!currentNovelBackdropUrl.isNullOrBlank() && !inSelectionMode) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(340.dp)
+            ) {
+                AsyncImage(
+                    model = currentNovelBackdropUrl,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    alpha = 0.34f,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .blur(26.dp)
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(
+                                colorStops = arrayOf(
+                                    0.0f to screenBg.copy(alpha = 0.28f),
+                                    0.55f to screenBg.copy(alpha = 0.68f),
+                                    1.0f to screenBg
+                                )
+                            )
+                        )
+                )
+            }
+        }
+
     Scaffold(
+        containerColor = Color.Transparent,
         topBar = {
             if (inSelectionMode) {
                 TopAppBar(
@@ -357,9 +454,18 @@ fun NovelDetailScreen(
                                         exportEpubLauncher.launch("$safeName.epub")
                                     }
                                 )
+                                DropdownMenuItem(
+                                    text = { Text("Switch source / Mirror") },
+                                    leadingIcon = { Icon(Icons.Default.SwapHoriz, contentDescription = null) },
+                                    onClick = {
+                                        showDownloadMenu = false
+                                        searchMirrors()
+                                    }
+                                )
                             }
                         }
-                    }
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent)
                 )
             }
         },
@@ -407,6 +513,9 @@ fun NovelDetailScreen(
                             val ids = selectedIds.toList()
                             scope.launch {
                                 repository.setChaptersReadBatch(ids, true)
+                                if (appSettings.removeDownloadAfterRead) {
+                                    repository.deleteChapterDownloadsBatch(ids)
+                                }
                                 Toast.makeText(context, "Marked ${ids.size} read", Toast.LENGTH_SHORT).show()
                                 clearSelection()
                             }
@@ -464,12 +573,36 @@ fun NovelDetailScreen(
             return@Scaffold
         }
 
-        LazyColumn(
+        val listState = rememberLazyListState()
+        PullToRefreshBox(
+            isRefreshing = isRefreshing,
+            onRefresh = {
+                if (!isRefreshing) {
+                    scope.launch {
+                        isRefreshing = true
+                        val res = repository.refreshNovelAndChapters(novelId)
+                        isRefreshing = false
+                        res.onSuccess { count ->
+                            Toast.makeText(
+                                context,
+                                if (count > 0) "Found $count new chapters" else "Up to date",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }.onFailure { err ->
+                            Toast.makeText(context, "Refresh failed: ${err.message}", Toast.LENGTH_LONG).show()
+                        }
+                    }
+                }
+            },
             modifier = Modifier
                 .fillMaxSize()
-                .padding(padding),
-            contentPadding = PaddingValues(bottom = 32.dp)
+                .padding(padding)
         ) {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(bottom = 32.dp)
+            ) {
             item {
                 Row(
                     modifier = Modifier
@@ -479,6 +612,7 @@ fun NovelDetailScreen(
                     NovelCover(
                         title = currentNovel.title,
                         coverUrl = currentNovel.coverUrl,
+                        cornerRadiusDp = appSettings.coverCornerRadiusDp,
                         modifier = Modifier.width(110.dp)
                     )
                     Spacer(Modifier.width(16.dp))
@@ -759,31 +893,74 @@ fun NovelDetailScreen(
                             tint = if (chapter.isBookmarked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    IconButton(onClick = {
-                        scope.launch {
-                            if (chapter.isDownloaded) {
-                                repository.deleteChapterDownload(chapter.id)
-                            } else {
-                                val res = repository.downloadChapter(chapter.id)
-                                res.onSuccess {
-                                    Toast.makeText(context, "Downloaded", Toast.LENGTH_SHORT).show()
-                                }.onFailure { err ->
-                                    Toast.makeText(context, "Failed: ${err.message}", Toast.LENGTH_SHORT).show()
+                    val isDownloading = downloadingIds.contains(chapter.id)
+                    IconButton(
+                        enabled = !isDownloading,
+                        onClick = {
+                            scope.launch {
+                                if (chapter.isDownloaded) {
+                                    repository.deleteChapterDownload(chapter.id)
+                                } else {
+                                    if (!canDownloadNow()) return@launch
+                                    downloadingIds = downloadingIds + chapter.id
+                                    val res = repository.downloadChapter(chapter.id)
+                                    downloadingIds = downloadingIds - chapter.id
+                                    res.onSuccess {
+                                        Toast.makeText(context, "Downloaded", Toast.LENGTH_SHORT).show()
+                                    }.onFailure { err ->
+                                        Toast.makeText(context, "Failed: ${err.message}", Toast.LENGTH_SHORT).show()
+                                    }
                                 }
                             }
                         }
-                    }) {
-                        Icon(
-                            if (chapter.isDownloaded) Icons.Default.DownloadDone else Icons.Default.Download,
-                            contentDescription = if (chapter.isDownloaded) "Downloaded" else "Download",
-                            tint = if (chapter.isDownloaded) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                    ) {
+                        AnimatedContent(
+                            targetState = when {
+                                isDownloading -> 1
+                                chapter.isDownloaded -> 2
+                                else -> 0
+                            },
+                            transitionSpec = {
+                                (fadeIn(tween(150)) + scaleIn(initialScale = 0.7f, animationSpec = tween(150)))
+                                    .togetherWith(fadeOut(tween(120)) + scaleOut(targetScale = 0.7f, animationSpec = tween(120)))
+                            },
+                            label = "download_icon_anim"
+                        ) { dlState ->
+                            when (dlState) {
+                                1 -> CircularProgressIndicator(
+                                    modifier = Modifier.width(20.dp).height(20.dp),
+                                    strokeWidth = 2.2.dp,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                2 -> Icon(
+                                    Icons.Default.DownloadDone,
+                                    contentDescription = "Downloaded",
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                                else -> Icon(
+                                    Icons.Default.Download,
+                                    contentDescription = "Download",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
                     }
                 }
                 HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
             }
         }
+            LazyListFastScrollBar(
+                listState = listState,
+                headerItemCount = 3,
+                labelProvider = { idx ->
+                    val ch = displayedChapters.getOrNull(idx)
+                    ch?.let { "Ch. ${it.chapterNumber.toInt()}" }
+                },
+                modifier = Modifier.align(Alignment.CenterEnd)
+            )
+        }
     }
+    } // Close full-bleed backdrop Box
 
     if (showCategoryDialog && novel != null) {
         val currentNovel = novel!!
@@ -863,6 +1040,79 @@ fun NovelDetailScreen(
                 TextButton(onClick = { showCustomDownloadDialog = false }) {
                     Text("Cancel")
                 }
+            }
+        )
+    }
+
+    if (showMirrorDialog) {
+        AlertDialog(
+            onDismissRequest = { showMirrorDialog = false },
+            title = { Text("Switch source") },
+            text = {
+                when {
+                    mirrorLoading -> {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 16.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            CircularProgressIndicator(modifier = Modifier.width(24.dp).height(24.dp), strokeWidth = 2.dp)
+                            Spacer(Modifier.width(12.dp))
+                            Text("Searching other sources...")
+                        }
+                    }
+                    mirrorResults.isEmpty() -> {
+                        Text(
+                            "No matching novel found on the other built-in sources.",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    else -> {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            mirrorResults.forEach { (sourceName, remote) ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            showMirrorDialog = false
+                                            scope.launch {
+                                                val newId = repository.getOrInsertRemoteNovel(remote)
+                                                if (newId > 0) onSwitchNovel(newId)
+                                            }
+                                        }
+                                        .padding(vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    NovelCover(
+                                        title = remote.title,
+                                        coverUrl = remote.coverUrl,
+                                        showFallbackTitle = false,
+                                        modifier = Modifier.width(42.dp)
+                                    )
+                                    Spacer(Modifier.width(12.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = remote.title,
+                                            style = MaterialTheme.typography.bodyLarge,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = sourceName,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                    Icon(Icons.Default.SwapHoriz, contentDescription = null)
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showMirrorDialog = false }) { Text("Close") }
             }
         )
     }
