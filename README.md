@@ -40,6 +40,12 @@ A clean, customizable **light novel reader for Android** inspired by Komikku and
 
 ---
 
+## Download
+
+Grab the latest APK from the [Releases](https://github.com/Albanaurics/Zerrio/releases) page and install it on your Android device.
+
+---
+
 ## Requirements
 
 - **Android 8.0 (Oreo)** or newer (API 26+)
@@ -48,7 +54,7 @@ A clean, customizable **light novel reader for Android** inspired by Komikku and
 
 ## Getting Started
 
-1. **Install Zerrio** on your Android device (or build it from source below).
+1. **Download and install** the latest APK from [Releases](https://github.com/Albanaurics/Zerrio/releases).
 2. Open the **Browse** tab to explore built-in sources, run a **Global Search**, or add an extension repository.
 3. Have local books? Import `.epub` files straight into your **Library**.
 4. Tap a novel to add it to your library, assign categories, download chapters, or start reading.
@@ -67,22 +73,3 @@ A clean, customizable **light novel reader for Android** inspired by Komikku and
 3. Browse and install plugins from the catalog.
 
 For details on creating or hosting your own native Zerrio plugin repository, check out [`zerrio-plugins/README.md`](zerrio-plugins/README.md).
-
----
-
-## Building from Source
-
-If you'd like to build Zerrio yourself:
-
-1. Clone this repository:
-   ```bash
-   git clone https://github.com/Albanaurics/Zerrio.git
-   ```
-2. Open the folder in **Android Studio** (JDK 17 or 21 recommended).
-3. Run **Sync Project with Gradle Files** and then **Run (`app`)**.
-
----
-
-## Tech Stack
-
-Built with **Kotlin**, **Jetpack Compose**, **Material 3**, **Room**, **DataStore**, **WorkManager**, **OkHttp**, **Jsoup**, and **Coil**.
