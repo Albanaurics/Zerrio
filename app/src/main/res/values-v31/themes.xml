@@ -1,0 +1,8 @@
+<resources>
+    <style name="Theme.Zerrio" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#160C09</item>
+        <item name="android:windowSplashScreenBackground">#160C09</item>
+        <item name="android:windowSplashScreenIconBackgroundColor">#160C09</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/ic_launcher_foreground</item>
+    </style>
+</resources>

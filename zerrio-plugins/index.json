@@ -1,0 +1,33 @@
+{
+  "name": "Zerrio Official Plugins",
+  "version": 1,
+  "plugins": [
+    {
+      "id": "zerrio_freewebnovel",
+      "name": "Free Web Novel",
+      "lang": "English",
+      "version": "1.0.0",
+      "baseUrl": "https://freewebnovel.com",
+      "scriptUrl": "https://raw.githubusercontent.com/YOUR_USERNAME/zerrio-plugins/main/plugins/freewebnovel.json",
+      "description": "Native Zerrio plugin for Free Web Novel (fast Jsoup engine)"
+    },
+    {
+      "id": "zerrio_novelbuddy",
+      "name": "NovelBuddy",
+      "lang": "English",
+      "version": "1.0.0",
+      "baseUrl": "https://novelbuddy.me",
+      "scriptUrl": "https://raw.githubusercontent.com/YOUR_USERNAME/zerrio-plugins/main/plugins/novelbuddy.json",
+      "description": "Native Zerrio plugin for NovelBuddy (JSON API + Next.js parser)"
+    },
+    {
+      "id": "zerrio_royalroad",
+      "name": "Royal Road",
+      "lang": "English",
+      "version": "1.0.0",
+      "baseUrl": "https://www.royalroad.com",
+      "scriptUrl": "https://raw.githubusercontent.com/YOUR_USERNAME/zerrio-plugins/main/plugins/royalroad.json",
+      "description": "Native Zerrio plugin for Royal Road"
+    }
+  ]
+}
